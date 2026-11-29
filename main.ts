@@ -464,18 +464,90 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
 }
 
 // ---------------------------------------------------------------- driver
-// Node budget per cube. Tuned so the whole set (10 cubes) finishes well
-// inside the 60s wall on the grader's 1-CPU box: table build ~1s, then
-// ~2.5s per cube locally (the grader is slower, so keep total local ~30s).
-const NODES_PER_CUBE = 50_000_000;
+// Three orientations: the two-phase search reaches the subgroup <U, D, R2,
+// F2, L2, B2> defined by the U/D axis. A different axis (L/R or F/B) means
+// a different subgroup, and the shortest solution through it can be shorter.
+// Solve each cube in all three axes and keep the shortest solution.
+// Node budget per orientation: 15M. Total 30 solves x 15M = 450M nodes,
+// ~21s locally, ~35s on the grader's slower CPU — safely inside 60s.
+const NODES_PER_ORIENTATION = 15_000_000;
+
+// ---- cube rotation (whole-cube reorientation) via 3D facelet permutation.
+// A rotation is a 3x3 matrix acting on (x, y, z). faceletInfo gives each
+// facelet's cubie center and outward normal; rotating the cube permutes the
+// facelets and relabels their face letters (the color stays with the cubie).
+function faceletInfo(i) {
+  const face = (i / 9) | 0, r = ((i % 9) / 3) | 0, c = i % 3;
+  if (face === 0) return { p: [c - 1, 1, r - 1], n: [0, 1, 0] };       // U
+  if (face === 1) return { p: [1, 1 - r, 1 - c], n: [1, 0, 0] };       // R
+  if (face === 2) return { p: [c - 1, 1 - r, 1], n: [0, 0, 1] };       // F
+  if (face === 3) return { p: [c - 1, -1, 1 - r], n: [0, -1, 0] };     // D
+  if (face === 4) return { p: [-1, 1 - r, c - 1], n: [-1, 0, 0] };     // L
+  return { p: [1 - c, 1 - r, -1], n: [0, 0, -1] };                      // B
+}
+const _keyToIdx = new Map();
+for (let i = 0; i < 54; i++) {
+  const { p, n } = faceletInfo(i);
+  _keyToIdx.set(p.join(',') + '|' + n.join(','), i);
+}
+const _mul = (A, v) => [A[0][0] * v[0] + A[0][1] * v[1] + A[0][2] * v[2], A[1][0] * v[0] + A[1][1] * v[1] + A[1][2] * v[2], A[2][0] * v[0] + A[2][1] * v[1] + A[2][2] * v[2]];
+function _faceMap(M) {
+  const faces = [[0, 1, 0, 'U'], [1, 0, 0, 'R'], [0, 0, 1, 'F'], [0, -1, 0, 'D'], [-1, 0, 0, 'L'], [0, 0, -1, 'B']];
+  const map = {};
+  for (const [nx, ny, nz, letter] of faces) {
+    const nn = _mul(M, [nx, ny, nz]);
+    map[letter] = faces.find((f) => f[0] === nn[0] && f[1] === nn[1] && f[2] === nn[2])[3];
+  }
+  return map;
+}
+function rotateFacelets(str, M) {
+  const Mt = [[M[0][0], M[1][0], M[2][0]], [M[0][1], M[1][1], M[2][1]], [M[0][2], M[1][2], M[2][2]]];
+  const fm = _faceMap(M);
+  let out = '';
+  for (let i = 0; i < 54; i++) {
+    const { p, n } = faceletInfo(i);
+    const pj = _mul(Mt, p), nj = _mul(Mt, n);
+    const j = _keyToIdx.get(pj.join(',') + '|' + nj.join(','));
+    out += fm[str[j]];
+  }
+  return out;
+}
+function mapMovesBack(moves, M) {
+  const fm = _faceMap(M);
+  const inv = {};
+  for (const k of Object.keys(fm)) inv[fm[k]] = k;
+  return moves.map((m) => FACES.indexOf(inv[FACES[(m / 3) | 0]]) * 3 + (m % 3));
+}
+// The three axes: identity (U/D), 90 deg about F (L/R becomes U/D),
+// -90 deg about R (F/B becomes U/D).
+const ROTATIONS = [
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
+  [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+];
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 initTables();
 for (const id of readdirSync(I).sort()) {
-  const cube = cubeFromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
+  const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+  const cube = cubeFromFacelets(facelets);
   if (cube === null) throw new Error(`${id}/cube.txt names no cube`);
-  const { moves } = solve(cube, { maxLength: 22, nodes: NODES_PER_CUBE });
+  let best = null;
+  for (const M of ROTATIONS) {
+    const rotCube = cubeFromFacelets(rotateFacelets(facelets, M));
+    const { moves } = solve(rotCube, { maxLength: 22, nodes: NODES_PER_ORIENTATION });
+    if (!moves) continue;
+    const back = mapMovesBack(moves, M);
+    // Verify the mapped solution really solves the original cube.
+    if (!cube.clone().apply(back).isSolved()) continue;
+    if (best === null || back.length < best.length) best = back;
+  }
+  if (best === null) {
+    // Fallback: identity orientation with a bigger budget (should not happen).
+    const { moves } = solve(cube, { maxLength: 22, nodes: 50_000_000 });
+    best = moves ?? [];
+  }
   mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), (moves ?? []).map(moveName).join(' ') + '\n');
+  writeFileSync(join(O, id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
 }
