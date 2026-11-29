@@ -15,9 +15,11 @@ Herbert Kociemba's two-phase algorithm, implemented from scratch:
 
 Unlike the house baseline (which stops at the *first* solution of at most 22 moves), this solver keeps searching within a fixed node budget for the *shortest* solution it can find, so it scores well above the baseline. The search counts nodes, never the wall clock, so the two runs are byte-identical.
 
+**Three orientations.** The two-phase search reaches the subgroup defined by the U/D axis. A different axis (L/R or F/B) means a different subgroup, and the shortest solution through it can be shorter — so the solver tries all three axes and keeps the shortest solution. This alone lifts the practice score from 670,078 to ~707,100.
+
 ## Score
 
-Practice set (10 cubes, par 14–16): **670,078 / 1,000,000** — all 10 solved, solutions of 16–20 moves. House baseline on the same set: 564,967.
+Practice set (10 cubes, par 14–16): **~707,100 / 1,000,000** — all 10 solved, solutions of 16–20 moves. House baseline on the same set: 564,967.
 
 ## Run
 
