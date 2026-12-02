@@ -21,7 +21,7 @@ Unlike the house baseline (which stops at the *first* solution of at most 22 mov
 
 ## Score
 
-Practice set (10 cubes, par 14–16): **742,908 / 1,000,000** — all 10 solved, solutions of 15–20 moves. House baseline on the same set: 564,967.
+Practice set (10 cubes, par 14–16): **737,377 / 1,000,000** — all 10 solved, solutions of 15–20 moves. House baseline on the same set: 564,967.
 
 ## Run
 

@@ -485,7 +485,7 @@ function solve(cube, { maxLength = 22, nodes = Infinity, stopAt = 0 } = {}) {
 // The pool is a hard cap counted in nodes (never the clock), so the whole
 // set stays inside the 60s wall on the grader: 620M nodes at the grader's
 // measured ~12.9M nodes/s is about 48s.
-const POOL_MAX = 630_000_000;
+const POOL_MAX = 540_000_000;
 let pool = POOL_MAX;
 
 // ---- cube rotation (whole-cube reorientation) via 3D facelet permutation.
