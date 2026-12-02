@@ -377,7 +377,7 @@ function initTables() {
 // inside it. Unlike the baseline (first solution <= 22), this keeps searching
 // for SHORTER solutions until the node budget is spent.
 
-function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
+function solve(cube, { maxLength = 22, nodes = Infinity, stopAt = 0 } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
@@ -394,13 +394,22 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
   let spent = 0;
   let stop = false;
 
-  const dist1 = (flip, twist, slice) =>
-    Math.max(T.sliceFlip[N_SLICE1 * flip + slice], T.sliceTwist[N_SLICE1 * twist + slice]);
-  const dist2 = (urtodf, urftodlf, frtobr, parity) =>
-    Math.max(
-      T.sliceURtoDFParity[(N_SLICE2 * urtodf + frtobr) * 2 + parity],
-      T.sliceURFtoDLFParity[(N_SLICE2 * urftodlf + frtobr) * 2 + parity],
-    );
+  const SF = T.sliceFlip, ST = T.sliceTwist, SUD = T.sliceURtoDFParity, SUDL = T.sliceURFtoDLFParity;
+  const Tflip = T.flip, Ttwist = T.twist, Tfrtobr = T.FRtoBR, Turdf = T.URtoDF, Turdlf = T.URFtoDLF;
+  // sliceMove[slice*18+m]: phase-1 slice coordinate after move m (precomputed).
+  if (!T.sliceMove) {
+    T.sliceMove = new Int16Array(N_SLICE1 * 18);
+    for (let sl = 0; sl < N_SLICE1; sl++) for (let m = 0; m < 18; m++) T.sliceMove[sl * 18 + m] = (T.FRtoBR[sl * 24 * 18 + m] / 24) | 0;
+  }
+  const SM = T.sliceMove;
+  const dist1 = (flip, twist, slice) => {
+    const a = SF[N_SLICE1 * flip + slice], b = ST[N_SLICE1 * twist + slice];
+    return a > b ? a : b;
+  };
+  const dist2 = (urtodf, urftodlf, frtobr, parity) => {
+    const a = SUD[(N_SLICE2 * urtodf + frtobr) * 2 + parity], b = SUDL[(N_SLICE2 * urftodlf + frtobr) * 2 + parity];
+    return a > b ? a : b;
+  };
 
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last) {
     if (++spent > nodes) { stop = true; return false; }
@@ -410,7 +419,7 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
       path[depth] = m;
-      if (phase2(depth + 1, togo - 1, T.URtoDF[urtodf * 18 + m], T.URFtoDLF[urftodlf * 18 + m], T.FRtoBR[frtobr * 18 + m], PARITY_MOVE[parity][m], (m / 3) | 0)) return true;
+      if (phase2(depth + 1, togo - 1, Turdf[urtodf * 18 + m], Turdlf[urftodlf * 18 + m], Tfrtobr[frtobr * 18 + m], PARITY_MOVE[parity][m], (m / 3) | 0)) return true;
       if (stop) return false;
     }
     return false;
@@ -437,6 +446,7 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
       if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
         best = Array.from(path.subarray(0, d1 + d2));
         bestLen = d1 + d2;
+        if (bestLen <= stopAt) stop = true;
         return;
       }
       if (stop) return;
@@ -454,7 +464,7 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
       path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flip[flip * 18 + m], T.twist[twist * 18 + m], (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
+      phase1(depth + 1, togo - 1, Tflip[flip * 18 + m], Ttwist[twist * 18 + m], SM[slice * 18 + m], (m / 3) | 0);
       if (stop) return;
     }
   }
@@ -464,13 +474,19 @@ function solve(cube, { maxLength = 22, nodes = Infinity } = {}) {
 }
 
 // ---------------------------------------------------------------- driver
-// Three orientations: the two-phase search reaches the subgroup <U, D, R2,
-// F2, L2, B2> defined by the U/D axis. A different axis (L/R or F/B) means
-// a different subgroup, and the shortest solution through it can be shorter.
-// Solve each cube in all three axes and keep the shortest solution.
-// Node budget per orientation: 15M. Total 30 solves x 15M = 450M nodes,
-// ~21s locally, ~35s on the grader's slower CPU — safely inside 60s.
-const NODES_PER_ORIENTATION = 15_000_000;
+// v3: capped search with a shared node pool. A capped search (maxLength set
+// to the target, e.g. 19) explores in a different order than a 22-capped
+// search and reaches short solutions the 22-capped search misses within the
+// same budget (measured 2026-12-01: one practice cube has a 15-move
+// two-phase solution found only by the capped search).
+// Phase A gives every cube a safe solution cheaply. Phase B spends the pool
+// deepening capped searches on cubes still at 20+ moves, in rounds, so no
+// single cube starves the others. Phase C tries 18 on cubes stuck at 19.
+// The pool is a hard cap counted in nodes (never the clock), so the whole
+// set stays inside the 60s wall on the grader: 620M nodes at the grader's
+// measured ~12.9M nodes/s is about 48s.
+const POOL_MAX = 630_000_000;
+let pool = POOL_MAX;
 
 // ---- cube rotation (whole-cube reorientation) via 3D facelet permutation.
 // A rotation is a 3x3 matrix acting on (x, y, z). faceletInfo gives each
@@ -529,25 +545,71 @@ const ROTATIONS = [
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 initTables();
+
+const cubes = [];
 for (const id of readdirSync(I).sort()) {
   const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
   const cube = cubeFromFacelets(facelets);
   if (cube === null) throw new Error(`${id}/cube.txt names no cube`);
-  let best = null;
-  for (const M of ROTATIONS) {
-    const rotCube = cubeFromFacelets(rotateFacelets(facelets, M));
-    const { moves } = solve(rotCube, { maxLength: 22, nodes: NODES_PER_ORIENTATION });
-    if (!moves) continue;
-    const back = mapMovesBack(moves, M);
-    // Verify the mapped solution really solves the original cube.
-    if (!cube.clone().apply(back).isSolved()) continue;
-    if (best === null || back.length < best.length) best = back;
+  cubes.push({
+    id, cube, best: null,
+    rots: ROTATIONS.map((M) => ({ M, rotCube: cubeFromFacelets(rotateFacelets(facelets, M)) })),
+    seen: ROTATIONS.map(() => ({ len: 99, used: 0 })),
+  });
+}
+
+function trySolve(c, oi, maxLength, budget, stopAt) {
+  if (pool <= 0) return null;
+  const { moves, nodes } = solve(c.rots[oi].rotCube, { maxLength, nodes: Math.min(budget, pool), stopAt });
+  pool -= nodes;
+  c.seen[oi].used += nodes;
+  if (!moves) return null;
+  const back = mapMovesBack(moves, c.rots[oi].M);
+  if (!c.cube.clone().apply(back).isSolved()) return null;
+  if (back.length < c.seen[oi].len) c.seen[oi].len = back.length;
+  if (c.best === null || back.length < c.best.length) c.best = back;
+  return back.length;
+}
+const orientOrder = (c) => [0, 1, 2].sort((a, b) => (c.seen[b].len - c.seen[a].len) || (a - b));
+
+// Phase A: cheap safe solution for every cube (cap 20, stop at 17).
+for (const c of cubes) for (let oi = 0; oi < 3; oi++) trySolve(c, oi, 20, 3_000_000, 17);
+// Phase A2: any cube still unsolved gets a full 22-capped search.
+for (const c of cubes) {
+  if (c.best !== null) continue;
+  for (let oi = 0; oi < 3 && c.best === null; oi++) trySolve(c, oi, 22, 25_000_000, 20);
+}
+// Phase B: deep capped-19 calls, one cube at a time. Cubes whose shallow
+// search found nothing on more axes go first (uniformly-hard cubes, where
+// every axis already yields 20, are the likeliest all-burn cases and go
+// last). Within a cube, axes the shallow search failed on go first: the
+// capped search's short solutions hide exactly there. A cube keeps going
+// while its best is above 17, so a 19 found on one axis does not stop the
+// hunt for a 15-17 on another. Each call stops at its first solution of
+// 19 or fewer, so wins cost only the nodes to reach them; the 170M budget
+// covers the deepest breakthroughs measured (99M-161M) while bounding
+// the cost of axes with no short solution.
+const stuck = cubes.filter((c) => c.best === null || c.best.length >= 20)
+  .sort((a, b) => (b.seen.filter((x) => x.len === 99).length - a.seen.filter((x) => x.len === 99).length) || (a.id < b.id ? -1 : 1));
+for (const c of stuck) {
+  for (const oi of orientOrder(c)) {
+    if ((c.best !== null && c.best.length <= 17) || pool <= 0) break;
+    trySolve(c, oi, 19, 170_000_000, 19);
   }
-  if (best === null) {
-    // Fallback: identity orientation with a bigger budget (should not happen).
-    const { moves } = solve(cube, { maxLength: 22, nodes: 50_000_000 });
-    best = moves ?? [];
+}
+// Phase B2: leftover pool only. Cubes at 19 try an 18-capped search; on
+// the practice set this never pays within 200M nodes, so it runs last and
+// only with pool that would otherwise go unused.
+for (const c of cubes) {
+  if (c.best === null || c.best.length !== 19) continue;
+  for (const oi of orientOrder(c)) {
+    if (c.best.length <= 18 || pool <= 0) break;
+    trySolve(c, oi, 18, 120_000_000, 16);
   }
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
+}
+
+for (const c of cubes) {
+  const best = c.best ?? [];
+  mkdirSync(join(O, c.id), { recursive: true });
+  writeFileSync(join(O, c.id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
 }
